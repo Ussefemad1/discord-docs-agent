@@ -42,11 +42,29 @@ def build_index():
     return collection.count()
 
 
+def chunk_position(chunk_id):
+    return int(chunk_id.rsplit("#", 1)[1])
+
+
+def full_section(collection, source, section):
+    result = collection.get(where={"$and": [{"source": source}, {"section": section}]})
+    parts = sorted(zip(result["ids"], result["documents"]), key=lambda p: chunk_position(p[0]))
+    texts = [text for _, text in parts]
+    return "\n".join([texts[0]] + [text.split("\n", 1)[1] for text in texts[1:]])
+
+
 def search(query, k=4):
+    collection = get_collection()
     embedding = get_model().encode([QUERY_PREFIX + query], normalize_embeddings=True)
-    result = get_collection().query(query_embeddings=embedding.tolist(), n_results=k)
+    result = collection.query(query_embeddings=embedding.tolist(), n_results=k)
     hits = []
-    for text, meta, distance in zip(result["documents"][0], result["metadatas"][0], result["distances"][0]):
+    seen = set()
+    for meta, distance in zip(result["metadatas"][0], result["distances"][0]):
+        key = (meta["source"], meta["section"])
+        if key in seen:
+            continue
+        seen.add(key)
+        text = full_section(collection, meta["source"], meta["section"])
         hits.append({"text": text, "distance": round(distance, 3), **meta})
     return hits
 
