@@ -1,9 +1,10 @@
 langchain
 langchain-text-splitters
+langchain-ollama
 langgraph
 chromadb
 sentence-transformers
 python-dotenv
-streamlit
 tzdata
-langchain-ollama
+ipykernel
+streamlit

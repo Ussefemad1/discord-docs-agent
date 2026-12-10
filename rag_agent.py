@@ -1,21 +1,108 @@
 import os
+from datetime import datetime
+from typing import Annotated
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import chromadb
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from pydantic import BaseModel, Field
-
-from tools import TOOLS
+from sentence_transformers import SentenceTransformer
 
 load_dotenv()
+
+EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+DB_PATH = "chroma_db"
+COLLECTION = "discord_docs"
 
 MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
 DEFAULT_TIMEZONE = os.getenv("DEFAULT_TIMEZONE", "Africa/Cairo")
 THINKING = False if MODEL.startswith("qwen3") else None
+
+embedder = SentenceTransformer(EMBEDDING_MODEL)
+collection = chromadb.PersistentClient(path=DB_PATH).get_collection(COLLECTION)
+
+
+def chunk_position(chunk_id):
+    return int(chunk_id.rsplit("#", 1)[1])
+
+
+def full_section(source, section):
+    result = collection.get(where={"$and": [{"source": source}, {"section": section}]})
+    parts = sorted(zip(result["ids"], result["documents"]), key=lambda p: chunk_position(p[0]))
+    texts = [text for _, text in parts]
+    return "\n".join([texts[0]] + [text.split("\n", 1)[1] for text in texts[1:]])
+
+
+def search(query, k=4):
+    embedding = embedder.encode([QUERY_PREFIX + query], normalize_embeddings=True)
+    result = collection.query(query_embeddings=embedding.tolist(), n_results=k)
+    hits = []
+    seen = set()
+    for meta, distance in zip(result["metadatas"][0], result["distances"][0]):
+        key = (meta["source"], meta["section"])
+        if key in seen:
+            continue
+        seen.add(key)
+        hits.append({"text": full_section(*key), "distance": round(distance, 3), **meta})
+    return hits
+
+
+SEARCH_DESCRIPTION = (
+    "Search the official Discord developer documentation for Activities "
+    "(the Embedded App SDK, URL mappings, the Discord proxy, local development, "
+    "multiplayer, layout, mobile, growth) and the developer tutorials "
+    "(Linked Roles, user-installable apps, Cloudflare Workers hosting, community invites). "
+    "Use it for any question about building Discord Activities or following these tutorials. "
+    "Pass a detailed, self-contained query, not just keywords. "
+    "Returns the most relevant documentation excerpts with their source URLs."
+)
+
+RESULTS_FOOTER = (
+    "\n\n---\n\nAnswer only from the results above and cite their Source URLs. "
+    "If they do not answer the question, say it is not covered in the documentation "
+    "you have access to, and stop."
+)
+
+TIME_DESCRIPTION = (
+    "Get the current date and time in a given IANA timezone. "
+    "Use it whenever the answer depends on today's date or the current time."
+)
+
+
+@tool(description=SEARCH_DESCRIPTION)
+def search_discord_docs(
+    query: Annotated[str, "A full natural-language question or description of what to look up"],
+) -> str:
+    hits = search(query)
+    if not hits:
+        return "No matching documentation found."
+    blocks = [
+        f"Result {i} (distance {hit['distance']})\nSource: {hit['url']}\n{hit['text']}"
+        for i, hit in enumerate(hits, 1)
+    ]
+    return "\n\n---\n\n".join(blocks) + RESULTS_FOOTER
+
+
+@tool(description=TIME_DESCRIPTION)
+def get_time(
+    timezone: Annotated[str, "IANA timezone name such as 'Africa/Cairo', 'UTC' or 'America/New_York'"] = "UTC",
+) -> str:
+    try:
+        now = datetime.now(ZoneInfo(timezone))
+    except (ZoneInfoNotFoundError, ValueError):
+        return f"Unknown timezone '{timezone}'. Use an IANA name like 'Africa/Cairo' or 'UTC'."
+    return now.strftime(f"%A, %d %B %Y, %H:%M:%S ({timezone}, UTC%z)")
+
+
+TOOLS = [search_discord_docs, get_time]
 
 SYSTEM_PROMPT = f"""You are an assistant for developers building Discord Activities and following the official Discord developer tutorials.
 
