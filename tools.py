@@ -16,6 +16,12 @@ SEARCH_DESCRIPTION = (
     "Returns the most relevant documentation excerpts with their source URLs."
 )
 
+RESULTS_FOOTER = (
+    "\n\n---\n\nAnswer only from the results above and cite their Source URLs. "
+    "If they do not answer the question, say it is not covered in the documentation "
+    "you have access to, and stop."
+)
+
 TIME_DESCRIPTION = (
     "Get the current date and time in a given IANA timezone. "
     "Use it whenever the answer depends on today's date or the current time."
@@ -36,7 +42,7 @@ def search_discord_docs(
             f"Source: {hit['url']}\n"
             f"{hit['text']}"
         )
-    return "\n\n---\n\n".join(blocks)
+    return "\n\n---\n\n".join(blocks) + RESULTS_FOOTER
 
 
 @tool(description=TIME_DESCRIPTION)
