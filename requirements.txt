@@ -6,3 +6,4 @@ sentence-transformers
 python-dotenv
 streamlit
 tzdata
+langchain-ollama
