@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import chromadb
 from dotenv import load_dotenv
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.memory import MemorySaver
@@ -117,14 +117,20 @@ Rules:
 6. For greetings or questions about what you can do, answer directly without calling any tool.
 7. Keep answers clear and practical. Include code or config snippets from the documentation when they help."""
 
-PLANNER_PROMPT = """Decide which tools the assistant needs for the user's LATEST message only.
-Earlier answers in the conversation do not count as documentation. If the latest message asks for anything about Discord development (concepts, setup, config, code, env variables, errors), it needs the documentation, even if the topic came up before.
+PLANNER_PROMPT = """You see the user's recent messages. Decide which tools the assistant needs for the LATEST message only.
+Earlier messages are only there to resolve references like 'that tutorial'. The search query must be about what the latest message asks for, not a repeat of an earlier question. If the latest message asks for anything about Discord development (concepts, setup, config, code, env variables, errors), it needs the documentation, even if the topic came up before.
 Greetings and questions about what the assistant can do need no tools."""
 
 
 class Plan(BaseModel):
     needs_docs: bool = Field(description="True if the latest message asks for anything from the Discord developer documentation")
-    search_query: str = Field(description="A detailed, standalone search query for the documentation. Replace references like 'that tutorial' with what they refer to. Empty if needs_docs is false")
+    search_query: str = Field(description=(
+        "The LATEST message rewritten as a standalone question for the documentation search. "
+        "Keep every specific thing it asks for (variables, config, code, error codes, steps) and replace "
+        "references like 'that tutorial' or 'it' with what they refer to. Example: after asking about the "
+        "Cloudflare Workers tutorial, 'how do I deploy it?' becomes 'How do I deploy the app in the "
+        "Cloudflare Workers tutorial?'. Empty if needs_docs is false"
+    ))
     needs_time: bool = Field(description="True if the latest message needs today's date or the current time")
 
 
@@ -134,7 +140,8 @@ assistant = llm.bind_tools(TOOLS)
 
 
 def plan(state: MessagesState):
-    decision = planner.invoke([SystemMessage(PLANNER_PROMPT)] + state["messages"])
+    questions = [m for m in state["messages"] if isinstance(m, HumanMessage)][-4:]
+    decision = planner.invoke([SystemMessage(PLANNER_PROMPT)] + questions)
     calls = []
     if decision.needs_docs and decision.search_query.strip():
         calls.append({"name": "search_discord_docs", "args": {"query": decision.search_query}, "id": f"call_{uuid4().hex[:8]}"})
